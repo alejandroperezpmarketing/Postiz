@@ -1,0 +1,210 @@
+services:
+
+  # =====================================================
+  # POSTIZ
+  # =====================================================
+
+  postiz:
+    image: ghcr.io/gitroomhq/postiz-app:latest
+    restart: unless-stopped
+
+    env_file:
+      - .env
+      - .env.dev
+
+    depends_on:
+      postiz-postgres:
+        condition: service_healthy
+      postiz-redis:
+        condition: service_healthy
+      temporal:
+        condition: service_started
+
+    ports:
+      - "${POSTIZ_PORT}:5000"
+
+    environment:
+      MAIN_URL: ${POSTIZ_URL}
+      FRONTEND_URL: ${POSTIZ_URL}
+      NEXT_PUBLIC_BACKEND_URL: ${POSTIZ_URL}/api
+
+      JWT_SECRET: ${JWT_SECRET}
+
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postiz-postgres:5432/${POSTGRES_DB}
+      REDIS_URL: redis://postiz-redis:6379
+
+      BACKEND_INTERNAL_URL: http://localhost:3000
+      TEMPORAL_ADDRESS: temporal:7233
+
+      IS_GENERAL: "true"
+      DISABLE_REGISTRATION: "false"
+
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER}
+      UPLOAD_DIRECTORY: /uploads
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+
+    volumes:
+      - postiz-config:/config
+      - postiz-uploads:/uploads
+
+    networks:
+      - postiz-network
+      - temporal-network
+
+
+  # =====================================================
+  # BASE DE DATOS POSTIZ
+  # =====================================================
+
+  postiz-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+
+    env_file:
+      - .env
+      - .env.dev
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+
+    volumes:
+      - postiz-postgres-data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - postiz-network
+
+
+  # =====================================================
+  # REDIS
+  # =====================================================
+
+  postiz-redis:
+    image: redis:7.2
+    restart: unless-stopped
+
+    volumes:
+      - postiz-redis-data:/data
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - postiz-network
+
+
+  # =====================================================
+  # BASE DE DATOS TEMPORAL
+  # =====================================================
+
+  temporal-postgresql:
+    image: postgres:16
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: ${TEMPORAL_POSTGRES_PASSWORD}
+
+    volumes:
+      - temporal-postgres-data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - temporal-network
+
+
+  # =====================================================
+  # ELASTICSEARCH PARA TEMPORAL
+  # =====================================================
+
+  temporal-elasticsearch:
+    image: elasticsearch:7.17.27
+    restart: unless-stopped
+
+    environment:
+      discovery.type: single-node
+      ES_JAVA_OPTS: "-Xms256m -Xmx256m"
+      xpack.security.enabled: "false"
+
+    volumes:
+      - temporal-es-data:/usr/share/elasticsearch/data
+
+    networks:
+      - temporal-network
+
+
+  # =====================================================
+  # TEMPORAL
+  # =====================================================
+
+  temporal:
+    image: temporalio/auto-setup:1.28.1
+    restart: unless-stopped
+
+    depends_on:
+      temporal-postgresql:
+        condition: service_healthy
+      temporal-elasticsearch:
+        condition: service_started
+
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_POSTGRES_PASSWORD}
+      POSTGRES_SEEDS: temporal-postgresql
+
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+
+      ENABLE_ES: "true"
+      ES_SEEDS: temporal-elasticsearch
+      ES_VERSION: v7
+
+      TEMPORAL_NAMESPACE: default
+
+    volumes:
+      - ./dynamicconfig:/etc/temporal/config/dynamicconfig
+
+    networks:
+      - temporal-network
+
+
+# =====================================================
+# VOLÚMENES PERSISTENTES
+# =====================================================
+
+volumes:
+  postiz-config:
+  postiz-uploads:
+  postiz-postgres-data:
+  postiz-redis-data:
+  temporal-postgres-data:
+  temporal-es-data:
+
+
+# =====================================================
+# REDES INTERNAS
+# =====================================================
+
+networks:
+  postiz-network:
+    driver: bridge
+
+  temporal-network:
+    driver: bridge
